@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>クラウドラン</title>
+<meta name="claude:search" content="スマホで遊べる縦スクロールのランゲーム。指で集団を左右に動かし、×2や＋10などの門を選んで人数を増やし、敵の集団と人数で戦う。Count Masters や Crowd Runner 風の試作品。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<style>
+:root{--bg:#0f2b3d;--ink:#fff;--accent:#f59e0b;--accent-ink:#2b1a00}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 10px);text-align:center;pointer-events:none}
+#cnt{font-size:44px;font-weight:800;line-height:1;text-shadow:0 2px 0 rgba(0,0,0,.35)}
+#cnt small{font-size:16px;font-weight:600;margin-left:4px}
+#sc{font-size:13px;opacity:.9;margin-top:4px}
+#xp{width:200px;height:8px;margin:7px auto 0;background:rgba(255,255,255,.2);border-radius:4px;overflow:hidden}
+#xp i{display:block;height:100%;width:0;background:#ffd166}
+#ov{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:rgba(15,43,61,.82)}
+#ov.hide{display:none}
+#ov h1{font-size:34px;font-weight:800}
+#ov p{font-size:15px;line-height:1.7;opacity:.9;white-space:pre-line}
+#btn{margin-top:6px;border:0;border-radius:14px;padding:16px 40px;font:inherit;font-size:20px;font-weight:800;background:var(--accent);color:var(--accent-ink);cursor:pointer;box-shadow:0 5px 0 #b45309}
+#btn:active{transform:translateY(4px);box-shadow:0 1px 0 #b45309}
+#btn:focus-visible{outline:3px solid #fff;outline-offset:3px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><div id="cnt">1<small>人</small></div><div id="sc"></div><div id="xp"><i id="xpb"></i></div></div>
+<div id="ov">
+  <h1 id="ttl">クラウドラン</h1>
+  <p id="msg">指で左右にドラッグして、集団を動かそう。
+青い門で人数アップ、赤い門は減っちゃう。
+敵は戦闘力が上なら勝ち！
+倒すほどレベルアップして強くなるよ。</p>
+<button id="btn" type="button">スタート</button>
+</div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const cnt=document.getElementById('cnt'),sc=document.getElementById('sc'),xpb=document.getElementById('xpb');
+const ov=document.getElementById('ov'),ttl=document.getElementById('ttl'),msg=document.getElementById('msg'),btn=document.getElementById('btn');
+const W=360,TL=30,TR=330,MID=180;
+let H=640,K=1,G=null,last=0,tx=MID,dragX=null,dragTx=0;
+function resize(){const d=window.devicePixelRatio||1;cv.width=innerWidth*d;cv.height=innerHeight*d;K=innerWidth/W;H=innerHeight/K;ctx.setTransform(d*K,0,0,d*K,0,0)}
+addEventListener('resize',resize);resize();
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const crowdR=n=>Math.min(46,9+Math.sqrt(Math.max(n,1))*3);
+const py=()=>H*0.78;
+
+function newGame(){
+  G={n:1,px:MID,dist:0,objs:[],nextZ:420,pops:[],score:0,over:false,lastType:'enemy',lv:1,xp:0,parts:[],shake:0,flash:0};
+  tx=MID;
+}
+function stage(){return Math.floor(G.dist/1800)}
+function goodGate(){
+  const s=stage(),r=Math.random();
+  if(r<.4)return{op:'×',v:Math.random()<.7?2:3};
+  return{op:'+',v:Math.round(rnd(6,16)+s*5)};
+}
+function badGate(){
+  const s=stage();
+  if(Math.random()<.4)return{op:'÷',v:2};
+  return{op:'−',v:Math.round(rnd(5,14)+s*4)};
+}
+function spawn(){
+  while(G.nextZ<G.dist+H+200){
+    const z=G.nextZ;
+    G.nextZ+=rnd(250,330);
+    let type=G.lastType==='enemy'||Math.random()<.6?'gate':'enemy';
+    if(G.objs.length===0)type='gate';
+    G.lastType=type;
+    if(type==='gate'){
+      const a=goodGate(),b=Math.random()<.55?badGate():{op:'+',v:Math.round(rnd(3,8))};
+      const sw=Math.random()<.5;
+      G.objs.push({t:'gate',z,l:sw?a:b,r:sw?b:a});
+    }else{
+      const base=Math.max(G.n*mult(),3);
+      const e=Math.max(3,Math.round(base*rnd(.4,1.25)));
+      G.objs.push({t:'enemy',z,x:rnd(95,265),c:e});
+    }
+  }
+}
+function applyGate(g,n){
+  switch(g.op){
+    case '+':return n+g.v;
+    case '×':return n*g.v;
+    case '−':return n-g.v;
+    default:return Math.floor(n/g.v);
+  }
+}
+function pop(x,y,text,color){G.pops.push({x,y,t:0,text,color})}
+const mult=()=>1+(G.lv-1)*.3;
+const xpNeed=()=>25+G.lv*15;
+function burst(x,y,c,k){for(let i=0;i<k;i++){const a=Math.random()*6.283,s=rnd(60,220);G.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-60,t:0,life:rnd(.4,.8),c})}}
+function addXp(v){
+  G.xp+=v;
+  while(G.xp>=xpNeed()){
+    G.xp-=xpNeed();G.lv++;G.n=Math.min(9999,G.n+8);
+    G.flash=.5;G.shake=.4;burst(G.px,py(),'#ffd166',44);
+    G.pops.push({x:G.px,y:0,t:0,text:'LEVEL UP! Lv'+G.lv,color:'#ffd166',dy:-45});
+  }
+}
+function fx(dt){
+  if(!G)return;
+  G.shake=Math.max(0,G.shake-dt);G.flash=Math.max(0,G.flash-dt);
+  for(const p of G.parts){p.t+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=320*dt}
+  G.parts=G.parts.filter(p=>p.t<p.life);
+}
+function gameOver(){
+  G.over=true;
+  ttl.textContent='ゲームオーバー';
+  msg.textContent='スコア '+Math.floor(G.score)+'\n到達レベル Lv '+G.lv;
+  btn.textContent='もう一度あそぶ';
+  ov.classList.remove('hide');
+  btn.focus({preventScroll:true});
+}
+function update(dt){
+  if(G.over||!running)return;
+  const speed=170+Math.min(120,G.dist/60);
+  G.dist+=speed*dt;
+  G.score+=speed*dt/10;
+  const lim=Math.min(crowdR(G.n),40);
+  tx=Math.max(TL+lim*.6,Math.min(TR-lim*.6,tx));
+  G.px+=(tx-G.px)*Math.min(1,dt*14);
+  spawn();
+  for(const o of G.objs){
+    if(o.done||G.dist<o.z)continue;
+    o.done=true;
+    const y=py();
+    if(o.t==='gate'){
+      const g=G.px<MID?o.l:o.r;
+      const before=G.n;
+      G.n=Math.min(9999,applyGate(g,G.n));
+      const good=G.n>=before;
+      pop(G.px,y-50,g.op+g.v,good?'#8ecbff':'#ff8fa8');
+      if(good){addXp(4);burst(G.px,y,'#8ecbff',16)}else burst(G.px,y,'#ff8fa8',8);
+      if(G.n<=0){G.n=0;cnt.firstChild.nodeValue='0';gameOver();return}
+    }else{
+      const hit=Math.abs(G.px-o.x)<crowdR(G.n)+crowdR(o.c)*.8;
+      if(hit){
+        if(G.n*mult()>o.c){
+          const loss=Math.max(0,Math.min(G.n-1,Math.ceil(o.c/mult())));
+          G.n-=loss;G.score+=o.c*2;G.shake=.25;burst(o.x,y,'#a78bfa',30);
+          pop(o.x,y-50,'撃破!'+(loss?' −'+loss:''),'#ffd166');
+          addXp(o.c);
+        }
+        else{G.n=0;cnt.firstChild.nodeValue='0';gameOver();return}
+      }
+    }
+  }
+  G.objs=G.objs.filter(o=>G.dist-o.z<200);
+  for(const p of G.pops)p.t+=dt;
+  G.pops=G.pops.filter(p=>p.t<.9);
+  cnt.firstChild.nodeValue=G.n;
+  sc.textContent='Lv '+G.lv+'  戦闘力 ×'+mult().toFixed(1)+'  スコア '+Math.floor(G.score);
+  xpb.style.width=Math.min(100,G.xp/xpNeed()*100)+'%';
+}
+function drawCrowd(cx,cy,n,fill,edge){
+  const m=Math.min(n,90),R=crowdR(n);
+  for(let i=0;i<m;i++){
+    const r=Math.sqrt((i+.5)/m)*R,a=i*2.39996;
+    const x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r*.85;
+    ctx.beginPath();ctx.arc(x,y,3.6,0,7);
+    ctx.fillStyle=fill;ctx.fill();
+    ctx.lineWidth=1;ctx.strokeStyle=edge;ctx.stroke();
+  }
+}
+function label(text,x,y,size,color){
+  ctx.font='800 '+size+'px "Hiragino Sans","Noto Sans JP",sans-serif';
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.lineWidth=4;ctx.strokeStyle='rgba(0,0,0,.55)';ctx.strokeText(text,x,y);
+  ctx.fillStyle=color;ctx.fillText(text,x,y);
+}
+function draw(){
+  ctx.fillStyle='#0f2b3d';ctx.fillRect(0,0,W,H);
+  ctx.save();
+  if(G.shake>0)ctx.translate(rnd(-1,1)*G.shake*14,rnd(-1,1)*G.shake*14);
+  ctx.fillStyle='#dbe7e1';ctx.fillRect(TL,0,TR-TL,H);
+  const off=G.dist%120;
+  ctx.fillStyle='#cfddd6';
+  for(let y=-120+off;y<H;y+=120)ctx.fillRect(TL,y,TR-TL,60);
+  ctx.fillStyle='#173f57';ctx.fillRect(TL-6,0,6,H);ctx.fillRect(TR,0,6,H);
+  const Y=py();
+  for(const o of G.objs){
+    const y=Y-(o.z-G.dist);
+    if(y<-80||y>H+80)continue;
+    if(o.t==='gate'){
+      for(const [g,x0,x1] of [[o.l,TL,MID-2],[o.r,MID+2,TR]]){
+        const good=g.op==='+'||g.op==='×';
+        ctx.fillStyle=good?'rgba(58,134,255,.82)':'rgba(214,51,108,.82)';
+        ctx.fillRect(x0,y-30,x1-x0,60);
+        ctx.fillStyle=good?'#1d4ed8':'#9d174d';
+        ctx.fillRect(x0,y-30,x1-x0,5);ctx.fillRect(x0,y+25,x1-x0,5);
+        label(g.op+g.v,(x0+x1)/2,y,32,'#fff');
+      }
+      ctx.fillStyle='#173f57';ctx.fillRect(MID-3,y-38,6,76);
+    }else{
+      drawCrowd(o.x,y,o.c,'#7c3aed','#3b0f8c');
+      label(o.c,o.x,y-crowdR(o.c)-14,22,'#e9d5ff');
+    }
+  }
+  if(!G.over){
+    const hue=(45+(G.lv-1)*28)%360;
+    ctx.beginPath();ctx.arc(G.px,Y,crowdR(G.n)+10,0,7);
+    ctx.fillStyle='hsla('+hue+',100%,60%,'+Math.min(.45,.12+G.lv*.05)+')';ctx.fill();
+    drawCrowd(G.px,Y,G.n,'hsl('+hue+',95%,55%)','#4a2a00');
+    label(G.n,G.px,Y-crowdR(G.n)-16,22,'#fff');
+  }
+  for(const p of G.pops){
+    label(p.text,Math.max(95,Math.min(265,p.x)),Y-40+(p.dy||0)-p.t*50,26,p.color);
+  }
+  for(const p of G.parts){
+    ctx.globalAlpha=Math.max(0,1-p.t/p.life);
+    ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,3.5,0,7);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+  if(G.flash>0){ctx.fillStyle='rgba(255,230,150,'+G.flash*.5+')';ctx.fillRect(0,0,W,H)}
+}
+let running=false;
+function loop(t){
+  const dt=Math.min(.05,(t-last)/1000||0);last=t;
+  update(dt);fx(dt);draw();
+  requestAnimationFrame(loop);
+}
+function start(){
+  newGame();running=true;
+  cnt.firstChild.nodeValue='1';sc.textContent='スコア 0';
+  ov.classList.add('hide');
+}
+btn.addEventListener('click',start);
+addEventListener('pointerdown',e=>{if(!ov.classList.contains('hide'))return;dragX=e.clientX;dragTx=tx});
+addEventListener('pointermove',e=>{if(dragX===null||!G)return;tx=dragTx+(e.clientX-dragX)/K*1.3});
+addEventListener('pointerup',()=>{dragX=null});
+addEventListener('pointercancel',()=>{dragX=null});
+addEventListener('keydown',e=>{
+  if(!G||G.over||!running)return;
+  if(e.key==='ArrowLeft')tx-=26;
+  if(e.key==='ArrowRight')tx+=26;
+});
+newGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
